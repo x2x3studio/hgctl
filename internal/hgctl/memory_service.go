@@ -53,6 +53,7 @@ func memoryServiceDefinition(goos, hgctlBinary, basicMemoryBinary, home string) 
 <key>EnvironmentVariables</key><dict>
 <key>HOME</key><string>` + e(home) + `</string>
 <key>HGCTL_MEMORY_OWNERSHIP</key><string>` + memoryServiceOwnership + `</string>
+<key>HGCTL_MEMORY_VERSION</key><string>` + e(Version) + `</string>
 <key>FASTMCP_HTTP_HOST_ORIGIN_PROTECTION</key><string>true</string>
 <key>FASTMCP_HTTP_SESSION_IDLE_TIMEOUT</key><string>3600</string>
 </dict>
@@ -65,7 +66,7 @@ func memoryServiceDefinition(goos, hgctlBinary, basicMemoryBinary, home string) 
 </dict></plist>
 `
 	}
-	return fmt.Sprintf("# X-HGCTL-Ownership=%s\n[Unit]\nDescription=Hourglass shared local memory MCP\n\n[Service]\nType=simple\nEnvironment=\"HOME=%s\"\nEnvironment=\"FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true\"\nEnvironment=\"FASTMCP_HTTP_SESSION_IDLE_TIMEOUT=3600\"\nWorkingDirectory=%s\nExecStart=%s mcp-serve --basic-memory %s --listen %s --path /mcp --project hourglass\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n", memoryServiceOwnership, systemdQuote(home), systemdEscape(home), systemdEscape(hgctlBinary), systemdEscape(basicMemoryBinary), memoryServiceAddress)
+	return fmt.Sprintf("# X-HGCTL-Ownership=%s\n[Unit]\nDescription=Hourglass shared local memory MCP\n\n[Service]\nType=simple\nEnvironment=\"HOME=%s\"\nEnvironment=\"HGCTL_MEMORY_VERSION=%s\"\nEnvironment=\"FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true\"\nEnvironment=\"FASTMCP_HTTP_SESSION_IDLE_TIMEOUT=3600\"\nWorkingDirectory=%s\nExecStart=%s mcp-serve --basic-memory %s --listen %s --path /mcp --project hourglass\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n", memoryServiceOwnership, systemdQuote(home), systemdQuote(Version), systemdEscape(home), systemdEscape(hgctlBinary), systemdEscape(basicMemoryBinary), memoryServiceAddress)
 }
 
 func (a *App) verifyMemoryServiceOwnership() error {
