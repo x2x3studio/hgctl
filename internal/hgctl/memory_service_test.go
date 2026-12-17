@@ -36,7 +36,7 @@ func TestMemoryServiceRejectsUntrustedHostAndOrigin(t *testing.T) {
 func TestMemoryServiceDefinitionsBindOnlyLoopback(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux"} {
 		body := memoryServiceDefinition(goos, "/home/a b/hgctl", "/home/a b/basic-memory", "/home/a b")
-		for _, required := range []string{memoryServiceOwnership, "mcp-serve", "--basic-memory", "127.0.0.1:18765", "hourglass", "FASTMCP_HTTP_HOST_ORIGIN_PROTECTION", "FASTMCP_HTTP_SESSION_IDLE_TIMEOUT"} {
+		for _, required := range []string{memoryServiceOwnership, "HGCTL_MEMORY_VERSION", "mcp-serve", "--basic-memory", "127.0.0.1:18765", "hourglass", "FASTMCP_HTTP_HOST_ORIGIN_PROTECTION", "FASTMCP_HTTP_SESSION_IDLE_TIMEOUT"} {
 			if !strings.Contains(body, required) {
 				t.Fatalf("%s lacks %q", goos, required)
 			}
