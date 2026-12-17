@@ -109,6 +109,14 @@ func (a *App) repairLegacyMemoryMCP(ctx context.Context) error {
 			return a.setupBasicMemoryMCP(ctx)
 		}
 	}
+	if binary, err := exec.LookPath("basic-memory"); err == nil {
+		if content, readErr := os.ReadFile(a.memoryServicePath()); readErr == nil && a.verifyMemoryServiceOwnership() == nil {
+			desired := memoryServiceDefinition(runtime.GOOS, filepath.Join(a.Paths.Bin, "hgctl"), binary, a.Paths.Home)
+			if string(content) != desired {
+				return a.setupBasicMemoryMCP(ctx)
+			}
+		}
+	}
 	return nil
 }
 
