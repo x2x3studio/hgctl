@@ -919,6 +919,156 @@ printf x >> "$HGCTL_TEST_REINDEX_LOG"
 	}
 }
 
+func TestBasicMemoryReindexReembedsOnEmbeddingConfigChange(t *testing.T) {
+	app := testApp(t)
+	if err := os.MkdirAll(app.Paths.Shared, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(app.Paths.Vault, "memory", "world"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app.Paths.Vault, "memory", "world", "sample.md"), []byte("# Sample\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, "", "init", "-b", "shared", app.Paths.Shared)
+	runGitTest(t, app.Paths.Shared, "config", "user.name", "test")
+	runGitTest(t, app.Paths.Shared, "config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(app.Paths.Shared, "Home.md"), []byte("# Hourglass\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, app.Paths.Shared, "add", "Home.md")
+	runGitTest(t, app.Paths.Shared, "commit", "-m", "shared")
+	head := strings.TrimSpace(runGitTest(t, app.Paths.Shared, "rev-parse", "HEAD"))
+
+	cfgDir := filepath.Join(app.Paths.Home, ".basic-memory")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.json")
+	writeConfig := func(model string, dims int) {
+		t.Helper()
+		if err := fsx.WriteJSON(cfgPath, map[string]any{
+			"semantic_search_enabled":       true,
+			"semantic_embedding_model":      model,
+			"semantic_embedding_dimensions": dims,
+			"default_search_type":           "vector",
+		}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(defaultBilingualEmbeddingModel, defaultBilingualEmbeddingDims)
+
+	bin := filepath.Join(app.Paths.Home, "fake-bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(app.Paths.Home, "reindex-args.log")
+	script := `#!/bin/sh
+if [ "$1" = "tool" ] && [ "$2" = "list-projects" ]; then
+  printf '{"projects":[{"name":"hourglass","external_id":"project-id","local_path":"%s"}]}\n' "$HGCTL_TEST_PROJECT_PATH"
+  exit 0
+fi
+if [ "$1" = "tool" ] && [ "$2" = "search-notes" ]; then
+  if [ "$3" = "--permalink" ]; then
+    printf '{"total":1,"results":[{"title":"Sample"}]}\n'
+    exit 0
+  fi
+  if [ "$HGCTL_TEST_HAS_VECTORS" = "1" ]; then
+    printf '{"results":[{"title":"Sample","score":0.8}]}\n'
+  else
+    printf '{"results":[]}\n'
+  fi
+  exit 0
+fi
+if [ "$1" = "reindex" ]; then
+  printf '%s\n' "$*" >> "$HGCTL_TEST_REINDEX_LOG"
+  exit 0
+fi
+exit 15
+`
+	if err := os.WriteFile(filepath.Join(bin, "basic-memory"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HGCTL_TEST_REINDEX_LOG", logPath)
+	t.Setenv("HGCTL_TEST_PROJECT_PATH", app.Paths.Vault)
+	if err := config.SaveState(app.Paths, config.State{BasicMemoryProject: &config.BasicMemoryOwnership{
+		ExternalID: "project-id",
+		Path:       app.Paths.Vault,
+		Managed:    true,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: Legacy receipt without embedding fields + empty vectors (e.g.
+	// installMemoryService already upgraded config.json to 768d before sync).
+	// Doctor must flag it, and reindexBasicMemory must trigger --full --embeddings.
+	if err := config.SaveIndexReceipt(app.Paths, config.IndexReceipt{
+		SharedSHA:         head,
+		ProjectExternalID: "project-id",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HGCTL_TEST_HAS_VECTORS", "0")
+	if ok, note := app.checkBasicMemoryIndex(testContext(t)); ok || !strings.Contains(note, "vector index is empty") {
+		t.Fatalf("doctor missed empty vector index: ok=%v note=%q", ok, note)
+	}
+	if err := app.reindexBasicMemory(testContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	logBody, err := os.ReadFile(logPath)
+	if err != nil || strings.TrimSpace(string(logBody)) != "reindex --project hourglass --full --embeddings" {
+		t.Fatalf("unexpected reindex args for empty vectors: %q err=%v", logBody, err)
+	}
+	receipt, err := config.LoadIndexReceipt(app.Paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.EmbeddingModel != defaultBilingualEmbeddingModel || receipt.EmbeddingDimensions != defaultBilingualEmbeddingDims {
+		t.Fatalf("embedding receipt not recorded: %+v", receipt)
+	}
+
+	// Case 2: Legacy receipt without embedding fields + populated vectors must
+	// stamp the receipt without running a redundant reindex.
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.SaveIndexReceipt(app.Paths, config.IndexReceipt{
+		SharedSHA:         head,
+		ProjectExternalID: "project-id",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HGCTL_TEST_HAS_VECTORS", "1")
+	if err := app.reindexBasicMemory(testContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected legacy receipt with populated vectors to skip reindex, err=%v", err)
+	}
+	receipt, err = config.LoadIndexReceipt(app.Paths)
+	if err != nil || receipt.EmbeddingModel != defaultBilingualEmbeddingModel || receipt.EmbeddingDimensions != defaultBilingualEmbeddingDims {
+		t.Fatalf("expected legacy receipt to be stamped, got %+v err=%v", receipt, err)
+	}
+
+	// Case 3: Changing the embedding model invalidates doctor and forces --full --embeddings.
+	writeConfig("custom/other-embed-v2", 1024)
+	if ok, note := app.checkBasicMemoryIndex(testContext(t)); ok || !strings.Contains(note, "vector index is stale") {
+		t.Fatalf("doctor missed stale vector index: ok=%v note=%q", ok, note)
+	}
+	if err := app.reindexBasicMemory(testContext(t)); err != nil {
+		t.Fatal(err)
+	}
+	logBody, err = os.ReadFile(logPath)
+	if err != nil || strings.TrimSpace(string(logBody)) != "reindex --project hourglass --full --embeddings" {
+		t.Fatalf("model switch did not trigger re-embed: %q err=%v", logBody, err)
+	}
+	receipt, err = config.LoadIndexReceipt(app.Paths)
+	if err != nil || receipt.EmbeddingModel != "custom/other-embed-v2" || receipt.EmbeddingDimensions != 1024 {
+		t.Fatalf("updated embedding receipt not saved: %+v err=%v", receipt, err)
+	}
+}
+
 func countJSONText(content []byte, needle string) int {
 	return bytes.Count(content, []byte(needle))
 }

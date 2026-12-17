@@ -122,9 +122,11 @@ type BasicMemoryOwnership struct {
 }
 
 type IndexReceipt struct {
-	SchemaVersion     int    `json:"schema_version"`
-	SharedSHA         string `json:"shared_sha"`
-	ProjectExternalID string `json:"project_external_id"`
+	SchemaVersion       int    `json:"schema_version"`
+	SharedSHA           string `json:"shared_sha"`
+	ProjectExternalID   string `json:"project_external_id"`
+	EmbeddingModel      string `json:"embedding_model,omitempty"`
+	EmbeddingDimensions int    `json:"embedding_dimensions,omitempty"`
 }
 
 type State struct {

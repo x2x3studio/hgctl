@@ -50,6 +50,20 @@ func (a *App) checkBasicMemoryIndex(ctx context.Context) (bool, string) {
 	if indexed == 0 {
 		return false, fmt.Sprintf("receipt is current but the index holds nothing for %d notes", notes)
 	}
+	if embCfg, err := a.readBasicMemoryEmbeddingConfig(); err == nil && embCfg.Enabled {
+		receipt, rErr := config.LoadIndexReceipt(a.Paths)
+		if rErr == nil && receipt.EmbeddingModel != "" &&
+			(receipt.EmbeddingModel != embCfg.Model || receipt.EmbeddingDimensions != embCfg.Dimensions) {
+			return false, fmt.Sprintf("vector index is stale (%s/%dd != %s/%dd); run hgctl sync",
+				receipt.EmbeddingModel, receipt.EmbeddingDimensions, embCfg.Model, embCfg.Dimensions)
+		}
+		if rErr == nil && receipt.EmbeddingModel == "" {
+			if hasVec, probeErr := basicMemoryHasVectorEntries(ctx); probeErr == nil && !hasVec {
+				return false, fmt.Sprintf("vector index is empty for %s (%dd); run hgctl sync",
+					embCfg.Model, embCfg.Dimensions)
+			}
+		}
+	}
 	return true, fmt.Sprintf("%d indexed / %d notes", indexed, notes)
 }
 
