@@ -46,7 +46,10 @@ func (a *App) setupBasicMemoryMCP(ctx context.Context) error {
 	if err := a.installMemoryService(ctx, binary); err != nil {
 		return fmt.Errorf("shared Basic Memory service: %w", err)
 	}
-	return a.setupMemoryMCPClients(ctx, binary, state, mcpClients())
+	if err := a.setupMemoryMCPClients(ctx, binary, state, mcpClients()); err != nil {
+		return err
+	}
+	return a.installClientRecallInstructions()
 }
 
 func (a *App) setupMemoryMCPClients(ctx context.Context, binary string, state config.State, clients []mcpClient) error {
@@ -115,6 +118,11 @@ func (a *App) repairLegacyMemoryMCP(ctx context.Context) error {
 			if string(content) != desired {
 				return a.setupBasicMemoryMCP(ctx)
 			}
+		}
+	}
+	if !a.clientRecallInstructionsCurrent() {
+		if err := a.installClientRecallInstructions(); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -267,6 +275,19 @@ func (a *App) basicMemoryMCPDoctorChecks(ctx context.Context) []doctorCheck {
 			note = fsx.Bound(inspectErr.Error(), 512)
 		}
 		checks = append(checks, doctorCheck{client.name + " memory MCP", inspectErr == nil && exists && matches, note})
+	}
+	for _, target := range a.clientInstructionTargets() {
+		if !proc.Exists(target.executable) {
+			continue
+		}
+		current, instrErr := managedInstructionBlockCurrent(target.path, managedClientRecallInstructions)
+		note := target.path
+		if instrErr != nil {
+			note = fsx.Bound(instrErr.Error(), 512)
+		} else if !current {
+			note += " (missing managed recall block; run hgctl mcp)"
+		}
+		checks = append(checks, doctorCheck{target.client + " recall prompt", instrErr == nil && current, note})
 	}
 	return checks
 }

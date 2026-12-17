@@ -40,6 +40,10 @@ func (a *App) uninstallLocked(ctx context.Context) error {
 			if err := a.removeManagedBasicMemoryMCP(ctx); err != nil {
 				return fmt.Errorf("remove client registrations before shared service cleanup: %w", err)
 			}
+			if err := a.removeClientRecallInstructions(); err != nil {
+				errs = append(errs, err)
+				safeToRemoveBinary = false
+			}
 			for _, item := range a.clientAdapters() {
 				present, err := managedHooksPresent(item.path, stable, item.client)
 				if errors.Is(err, os.ErrNotExist) || (err == nil && !present) {

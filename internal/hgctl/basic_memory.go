@@ -77,6 +77,58 @@ const (
 	defaultBilingualBatchSize      = 32
 )
 
+type basicMemoryEmbeddingConfig struct {
+	Enabled    bool
+	Model      string
+	Dimensions int
+}
+
+func (a *App) readBasicMemoryEmbeddingConfig() (basicMemoryEmbeddingConfig, error) {
+	path := filepath.Join(a.Paths.Home, ".basic-memory", "config.json")
+	content, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return basicMemoryEmbeddingConfig{}, nil
+	}
+	if err != nil {
+		return basicMemoryEmbeddingConfig{}, err
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(content, &settings); err != nil {
+		return basicMemoryEmbeddingConfig{}, fmt.Errorf("parse Basic Memory config: %w", err)
+	}
+	if enabled, ok := settings["semantic_search_enabled"].(bool); ok && !enabled {
+		return basicMemoryEmbeddingConfig{Enabled: false}, nil
+	}
+	model, _ := settings["semantic_embedding_model"].(string)
+	if model == "" {
+		return basicMemoryEmbeddingConfig{Enabled: false}, nil
+	}
+	dims := 0
+	if rawDims, ok := settings["semantic_embedding_dimensions"].(float64); ok && rawDims > 0 {
+		dims = int(rawDims)
+	}
+	return basicMemoryEmbeddingConfig{
+		Enabled:    true,
+		Model:      model,
+		Dimensions: dims,
+	}, nil
+}
+
+func basicMemoryHasVectorEntries(ctx context.Context) (bool, error) {
+	out, err := proc.RunEnv(ctx, "", basicMemoryReadOnlyEnv, "basic-memory", "tool", "search-notes",
+		"memory", "--vector", "--project", config.ProjectName, "--page-size", "1", "--json")
+	if err != nil {
+		return false, err
+	}
+	var payload struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil {
+		return false, fmt.Errorf("parse vector probe response: %w", err)
+	}
+	return len(payload.Results) > 0, nil
+}
+
 // repairBasicMemoryRecallConfig upgrades Basic Memory's English-only default
 // embedding model and hybrid search default for bilingual Chinese/English
 // recall, without overwriting custom models chosen by the operator.
@@ -135,8 +187,9 @@ func (a *App) reindexBasicMemory(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if reembed {
-		forceFull = true
+	embCfg, err := a.readBasicMemoryEmbeddingConfig()
+	if err != nil {
+		return err
 	}
 	head, err := proc.Run(ctx, a.Paths.Shared, "git", "rev-parse", "HEAD")
 	if err != nil {
@@ -153,29 +206,57 @@ func (a *App) reindexBasicMemory(ctx context.Context) error {
 	}
 	projectID := state.BasicMemoryProject.ExternalID
 	indexed, indexedErr := config.LoadIndexReceipt(a.Paths)
-	if !forceFull && indexedErr == nil &&
-		indexed.SharedSHA == head && indexed.ProjectExternalID == projectID {
-		return nil
-	}
 	if errors.Is(indexedErr, fsx.ErrUnsupportedSchema) {
 		return indexedErr
 	}
-	// shared moved but the PRODUCT did not. reflect advances its cursor past a
-	// noop slice with an empty commit, and consolidate carries watermark trailers
-	// forward the same way; both change the SHA this receipt keys on while every
-	// indexed file stays byte-identical. Re-point the receipt and skip the
-	// subprocess: `basic-memory reindex` loads a local embedding model on every
-	// invocation - measured at ~45s of CPU here - and there is nothing for it to
-	// index. Measured 4 of the last 40 shared commits, and a far larger share
-	// while a backlog drains, which is exactly when noop slices are common and
-	// the machine is least able to spare the cores.
-	if !forceFull && indexedErr == nil && indexed.ProjectExternalID == projectID &&
-		productUnchangedBetween(ctx, a.Paths.Shared, indexed.SharedSHA, head) {
-		return config.SaveIndexReceipt(a.Paths, config.IndexReceipt{
+
+	saveReceipt := func(pid string) error {
+		receipt := config.IndexReceipt{
 			SharedSHA:         head,
-			ProjectExternalID: projectID,
-		})
+			ProjectExternalID: pid,
+		}
+		if embCfg.Enabled {
+			receipt.EmbeddingModel = embCfg.Model
+			receipt.EmbeddingDimensions = embCfg.Dimensions
+		}
+		return config.SaveIndexReceipt(a.Paths, receipt)
 	}
+
+	baseCurrent := !forceFull && indexedErr == nil &&
+		indexed.SharedSHA == head && indexed.ProjectExternalID == projectID
+	productUnchanged := !forceFull && !baseCurrent && indexedErr == nil &&
+		indexed.ProjectExternalID == projectID &&
+		productUnchangedBetween(ctx, a.Paths.Shared, indexed.SharedSHA, head)
+
+	embMismatch := embCfg.Enabled && (reembed || indexedErr != nil ||
+		indexed.EmbeddingModel != embCfg.Model ||
+		indexed.EmbeddingDimensions != embCfg.Dimensions)
+
+	reembedOnly := false
+	if baseCurrent || productUnchanged {
+		if !embMismatch {
+			if baseCurrent {
+				return nil
+			}
+			// shared moved but the PRODUCT did not; re-point the receipt and skip
+			// loading the local embedding model (~45s CPU for a no-op).
+			return saveReceipt(projectID)
+		}
+		// Embedding config differs from what was recorded in the receipt. If the
+		// vault has no notes yet, or if a legacy receipt lacked embedding fields
+		// while vectors are already present in the DB, stamp the receipt without
+		// forcing a redundant multi-minute re-embed.
+		if productNoteCount(a.Paths.Vault) == 0 {
+			return saveReceipt(projectID)
+		}
+		if !reembed && indexedErr == nil && indexed.EmbeddingModel == "" && proc.Exists("basic-memory") {
+			if hasVec, probeErr := basicMemoryHasVectorEntries(ctx); probeErr == nil && hasVec {
+				return saveReceipt(projectID)
+			}
+		}
+		reembedOnly = true
+	}
+
 	if !proc.Exists("basic-memory") {
 		return errors.New("basic-memory is not installed")
 	}
@@ -188,16 +269,15 @@ func (a *App) reindexBasicMemory(ctx context.Context) error {
 		return fmt.Errorf("Basic Memory compatibility: %w", err)
 	}
 	args := []string{"reindex", "--project", config.ProjectName}
-	if forceFull {
+	if reembedOnly {
+		args = append(args, "--full", "--embeddings")
+	} else if forceFull || embMismatch {
 		args = append(args, "--full")
 	}
 	if _, err := proc.RunEnv(ctx, "", basicMemoryReadOnlyEnv, "basic-memory", args...); err != nil {
 		return err
 	}
-	return config.SaveIndexReceipt(a.Paths, config.IndexReceipt{
-		SharedSHA:         head,
-		ProjectExternalID: projectID,
-	})
+	return saveReceipt(projectID)
 }
 
 // basicMemoryIndexedCount asks the index how many entries it actually holds.
