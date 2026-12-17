@@ -70,10 +70,73 @@ func (a *App) repairBasicMemoryPermalinks() (bool, error) {
 	return true, fsx.WriteJSON(path, settings, 0o600)
 }
 
+const (
+	defaultBilingualEmbeddingModel = "jinaai/jina-embeddings-v2-base-zh"
+	defaultBilingualEmbeddingDims  = 768
+	defaultBilingualMinSimilarity  = 0.45
+	defaultBilingualBatchSize      = 32
+)
+
+// repairBasicMemoryRecallConfig upgrades Basic Memory's English-only default
+// embedding model and hybrid search default for bilingual Chinese/English
+// recall, without overwriting custom models chosen by the operator.
+// Returns (configChanged, reembedNeeded, err).
+func (a *App) repairBasicMemoryRecallConfig() (bool, bool, error) {
+	path := filepath.Join(a.Paths.Home, ".basic-memory", "config.json")
+	content, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	var settings map[string]any
+	if err := json.Unmarshal(content, &settings); err != nil {
+		return false, false, fmt.Errorf("parse Basic Memory config: %w", err)
+	}
+	changed := false
+	reembed := false
+
+	model, _ := settings["semantic_embedding_model"].(string)
+	if model == "" || model == "bge-small-en-v1.5" || model == "BAAI/bge-small-en-v1.5" {
+		settings["semantic_embedding_model"] = defaultBilingualEmbeddingModel
+		settings["semantic_embedding_dimensions"] = defaultBilingualEmbeddingDims
+		settings["semantic_min_similarity"] = defaultBilingualMinSimilarity
+		if batch, ok := settings["semantic_embedding_batch_size"].(float64); !ok || batch <= 4 {
+			settings["semantic_embedding_batch_size"] = defaultBilingualBatchSize
+		}
+		changed = true
+		reembed = true
+	} else if model == defaultBilingualEmbeddingModel {
+		if dims, ok := settings["semantic_embedding_dimensions"].(float64); !ok || int(dims) != defaultBilingualEmbeddingDims {
+			settings["semantic_embedding_dimensions"] = defaultBilingualEmbeddingDims
+			changed = true
+			reembed = true
+		}
+	}
+
+	if searchType, _ := settings["default_search_type"].(string); searchType == "" {
+		settings["default_search_type"] = "vector"
+		changed = true
+	}
+
+	if !changed {
+		return false, false, nil
+	}
+	return true, reembed, fsx.WriteJSON(path, settings, 0o600)
+}
+
 func (a *App) reindexBasicMemory(ctx context.Context) error {
 	forceFull, err := a.repairBasicMemoryPermalinks()
 	if err != nil {
 		return err
+	}
+	_, reembed, err := a.repairBasicMemoryRecallConfig()
+	if err != nil {
+		return err
+	}
+	if reembed {
+		forceFull = true
 	}
 	head, err := proc.Run(ctx, a.Paths.Shared, "git", "rev-parse", "HEAD")
 	if err != nil {

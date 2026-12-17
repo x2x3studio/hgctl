@@ -794,6 +794,49 @@ func TestRepairBasicMemoryPermalinksIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestRepairBasicMemoryRecallConfigUpgradesDefaultAndPreservesCustom(t *testing.T) {
+	app := testApp(t)
+	path := filepath.Join(app.Paths.Home, ".basic-memory", "config.json")
+	if err := fsx.WriteJSON(path, map[string]any{
+		"semantic_search_enabled":       true,
+		"semantic_embedding_model":      "bge-small-en-v1.5",
+		"semantic_embedding_dimensions": nil,
+		"semantic_embedding_batch_size": 2,
+		"default_search_type":           nil,
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, reembed, err := app.repairBasicMemoryRecallConfig()
+	if err != nil || !changed || !reembed {
+		t.Fatalf("upgrade changed=%v reembed=%v err=%v", changed, reembed, err)
+	}
+	var body map[string]any
+	if err := fsx.ReadJSON(path, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["semantic_embedding_model"] != defaultBilingualEmbeddingModel ||
+		int(body["semantic_embedding_dimensions"].(float64)) != defaultBilingualEmbeddingDims ||
+		body["default_search_type"] != "vector" {
+		t.Fatalf("unexpected upgraded config: %v", body)
+	}
+	// Idempotent second call.
+	changed, reembed, err = app.repairBasicMemoryRecallConfig()
+	if err != nil || changed || reembed {
+		t.Fatalf("second call changed=%v reembed=%v err=%v", changed, reembed, err)
+	}
+	// Preserves custom operator-selected model and search type.
+	if err := fsx.WriteJSON(path, map[string]any{
+		"semantic_embedding_model": "custom/my-model",
+		"default_search_type":      "hybrid",
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	changed, reembed, err = app.repairBasicMemoryRecallConfig()
+	if err != nil || changed || reembed {
+		t.Fatalf("custom model mutated: changed=%v reembed=%v err=%v", changed, reembed, err)
+	}
+}
+
 func TestBasicMemoryReindexIsReadOnlyAndReceiptBound(t *testing.T) {
 	app := testApp(t)
 	if err := os.MkdirAll(app.Paths.Shared, 0o700); err != nil {

@@ -35,8 +35,8 @@ func TestMemoryServiceRejectsUntrustedHostAndOrigin(t *testing.T) {
 
 func TestMemoryServiceDefinitionsBindOnlyLoopback(t *testing.T) {
 	for _, goos := range []string{"darwin", "linux"} {
-		body := memoryServiceDefinition(goos, "/home/a b/basic-memory", "/home/a b")
-		for _, required := range []string{memoryServiceOwnership, "streamable-http", "127.0.0.1", "18765", "hourglass", "FASTMCP_HTTP_HOST_ORIGIN_PROTECTION", "FASTMCP_HTTP_SESSION_IDLE_TIMEOUT"} {
+		body := memoryServiceDefinition(goos, "/home/a b/hgctl", "/home/a b/basic-memory", "/home/a b")
+		for _, required := range []string{memoryServiceOwnership, "mcp-serve", "--basic-memory", "127.0.0.1:18765", "hourglass", "FASTMCP_HTTP_HOST_ORIGIN_PROTECTION", "FASTMCP_HTTP_SESSION_IDLE_TIMEOUT"} {
 			if !strings.Contains(body, required) {
 				t.Fatalf("%s lacks %q", goos, required)
 			}
@@ -45,7 +45,7 @@ func TestMemoryServiceDefinitionsBindOnlyLoopback(t *testing.T) {
 			t.Fatalf("%s exposes recall to the network", goos)
 		}
 	}
-	body := memoryServiceDefinition("darwin", "/home/a&b/basic-memory", "/home/a&b")
+	body := memoryServiceDefinition("darwin", "/home/a&b/hgctl", "/home/a&b/basic-memory", "/home/a&b")
 	if !strings.Contains(body, "a&amp;b") {
 		t.Fatal("plist values are not escaped")
 	}
@@ -65,8 +65,8 @@ func TestMemoryServiceOwnership(t *testing.T) {
 		valid bool
 	}{
 		{"unrelated service", false},
-		{memoryServiceDefinition(runtime.GOOS, "/bin/basic-memory", app.Paths.Home), true},
-		{strings.ReplaceAll(memoryServiceDefinition(runtime.GOOS, "/bin/basic-memory", app.Paths.Home), memoryServiceOwnership, "x2x3studio.hgctl.memory/v2"), false},
+		{memoryServiceDefinition(runtime.GOOS, "/bin/hgctl", "/bin/basic-memory", app.Paths.Home), true},
+		{strings.ReplaceAll(memoryServiceDefinition(runtime.GOOS, "/bin/hgctl", "/bin/basic-memory", app.Paths.Home), memoryServiceOwnership, "x2x3studio.hgctl.memory/v2"), false},
 	} {
 		if err := os.WriteFile(path, []byte(tc.body), 0o600); err != nil {
 			t.Fatal(err)
@@ -113,7 +113,7 @@ func TestProbeMemoryServiceHandshake(t *testing.T) {
 				switch rpc.Method {
 				case "initialize":
 					w.Header().Set("Mcp-Session-Id", "test-session")
-					result = map[string]any{"protocolVersion": "2025-03-26", "serverInfo": map[string]string{"name": "Basic Memory"}}
+					result = map[string]any{"protocolVersion": "2025-03-26", "instructions": hourglassMCPInstructions, "serverInfo": map[string]string{"name": "Basic Memory"}}
 				case "notifications/initialized":
 					if r.Header.Get("Mcp-Session-Id") != "test-session" {
 						t.Error("missing session")
