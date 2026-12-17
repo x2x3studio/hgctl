@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -238,7 +239,7 @@ func (a *App) basicMemoryMCPDoctorChecks(ctx context.Context) []doctorCheck {
 		return nil
 	}
 	content, fileErr := os.ReadFile(a.memoryServicePath())
-	owned := fileErr == nil && string(content) == memoryServiceDefinition(runtime.GOOS, binary, a.Paths.Home)
+	owned := fileErr == nil && string(content) == memoryServiceDefinition(runtime.GOOS, filepath.Join(a.Paths.Bin, "hgctl"), binary, a.Paths.Home)
 	serviceErr := probeMemoryService(ctx, memoryServiceURL)
 	if serviceErr == nil {
 		serviceErr = probeMemoryServiceProtection(ctx, memoryServiceURL)

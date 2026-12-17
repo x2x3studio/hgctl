@@ -57,6 +57,8 @@ func (a *App) Run(ctx context.Context, args []string) int {
 				return a.setupBasicMemoryMCP(ctx)
 			})
 		}
+	case "mcp-serve":
+		err = a.runMCPServe(ctx, args[1:])
 	case "doctor":
 		err = a.doctor(ctx)
 	case "uninstall":
@@ -117,6 +119,8 @@ usage: hgctl <command> [flags]
              migrate installed clients from per-session stdio to its shared URL.
              Does not ingest, publish, or change the sync scheduler. Existing
              client sessions reconnect on their next restart.
+  mcp-serve  Run the loopback-only read-only Hourglass MCP proxy in front of
+             Basic Memory (invoked by the managed service definition).
   doctor     Check every endpoint invariant and print one line each. A failing
              line names what is wrong, not what to do about it.
   version    Print the installed version.

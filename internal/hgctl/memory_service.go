@@ -36,7 +36,7 @@ func (a *App) memoryServicePath() string {
 	return filepath.Join(a.Paths.Home, ".config", "systemd", "user", memoryServiceLabel+".service")
 }
 
-func memoryServiceDefinition(goos, binary, home string) string {
+func memoryServiceDefinition(goos, hgctlBinary, basicMemoryBinary, home string) string {
 	if goos == "darwin" {
 		e := html.EscapeString
 		return `<?xml version="1.0" encoding="UTF-8"?>
@@ -44,12 +44,11 @@ func memoryServiceDefinition(goos, binary, home string) string {
 <plist version="1.0"><dict>
 <key>Label</key><string>` + memoryServiceLabel + `</string>
 <key>ProgramArguments</key><array>
-<string>` + e(binary) + `</string><string>mcp</string>
-<string>--project</string><string>hourglass</string>
-<string>--transport</string><string>streamable-http</string>
-<string>--host</string><string>127.0.0.1</string>
-<string>--port</string><string>18765</string>
+<string>` + e(hgctlBinary) + `</string><string>mcp-serve</string>
+<string>--basic-memory</string><string>` + e(basicMemoryBinary) + `</string>
+<string>--listen</string><string>` + memoryServiceAddress + `</string>
 <string>--path</string><string>/mcp</string>
+<string>--project</string><string>hourglass</string>
 </array>
 <key>EnvironmentVariables</key><dict>
 <key>HOME</key><string>` + e(home) + `</string>
@@ -66,7 +65,7 @@ func memoryServiceDefinition(goos, binary, home string) string {
 </dict></plist>
 `
 	}
-	return fmt.Sprintf("# X-HGCTL-Ownership=%s\n[Unit]\nDescription=Hourglass shared local memory MCP\n\n[Service]\nType=simple\nEnvironment=\"HOME=%s\"\nEnvironment=\"FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true\"\nEnvironment=\"FASTMCP_HTTP_SESSION_IDLE_TIMEOUT=3600\"\nWorkingDirectory=%s\nExecStart=%s mcp --project hourglass --transport streamable-http --host 127.0.0.1 --port 18765 --path /mcp\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n", memoryServiceOwnership, systemdQuote(home), systemdEscape(home), systemdEscape(binary))
+	return fmt.Sprintf("# X-HGCTL-Ownership=%s\n[Unit]\nDescription=Hourglass shared local memory MCP\n\n[Service]\nType=simple\nEnvironment=\"HOME=%s\"\nEnvironment=\"FASTMCP_HTTP_HOST_ORIGIN_PROTECTION=true\"\nEnvironment=\"FASTMCP_HTTP_SESSION_IDLE_TIMEOUT=3600\"\nWorkingDirectory=%s\nExecStart=%s mcp-serve --basic-memory %s --listen %s --path /mcp --project hourglass\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n", memoryServiceOwnership, systemdQuote(home), systemdEscape(home), systemdEscape(hgctlBinary), systemdEscape(basicMemoryBinary), memoryServiceAddress)
 }
 
 func (a *App) verifyMemoryServiceOwnership() error {
@@ -121,6 +120,13 @@ func (a *App) installMemoryService(ctx context.Context, binary string) error {
 	if err != nil {
 		return err
 	}
+	recallChanged, _, err := a.repairBasicMemoryRecallConfig()
+	if err != nil {
+		return err
+	}
+	if recallChanged {
+		repaired = true
+	}
 	path := a.memoryServicePath()
 	previous, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -137,7 +143,7 @@ func (a *App) installMemoryService(ctx context.Context, binary string) error {
 			return fmt.Errorf("memory MCP port %s is already occupied by an unmanaged service", memoryServiceAddress)
 		}
 	}
-	desired := []byte(memoryServiceDefinition(runtime.GOOS, binary, a.Paths.Home))
+	desired := []byte(memoryServiceDefinition(runtime.GOOS, filepath.Join(a.Paths.Bin, "hgctl"), binary, a.Paths.Home))
 	changed := !bytes.Equal(previous, desired)
 	if runtime.GOOS == "linux" {
 		if err := ensureUserLinger(ctx); err != nil {
@@ -338,6 +344,7 @@ func probeMemoryService(ctx context.Context, endpoint string) error {
 	}
 	var initialized struct {
 		ProtocolVersion string `json:"protocolVersion"`
+		Instructions    string `json:"instructions"`
 		ServerInfo      struct {
 			Name string `json:"name"`
 		} `json:"serverInfo"`
@@ -347,6 +354,9 @@ func probeMemoryService(ctx context.Context, endpoint string) error {
 	}
 	if initialized.ServerInfo.Name != "Basic Memory" || initialized.ProtocolVersion == "" {
 		return errors.New("local MCP endpoint is not Basic Memory")
+	}
+	if !strings.Contains(initialized.Instructions, "Hourglass") {
+		return errors.New("local memory MCP is missing Hourglass recall instructions")
 	}
 	protocol = initialized.ProtocolVersion
 	response, err = request(http.MethodPost, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -379,6 +389,11 @@ func probeMemoryService(ctx context.Context, endpoint string) error {
 	}
 	if !found["search_notes"] || !found["read_note"] {
 		return errors.New("local memory MCP is missing recall tools")
+	}
+	for tool := range disabledMCPMutationTools {
+		if found[tool] {
+			return fmt.Errorf("local memory MCP still exposes mutation tool %q", tool)
+		}
 	}
 	return nil
 }
