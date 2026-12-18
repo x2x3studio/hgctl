@@ -116,7 +116,7 @@ func (a *App) readBasicMemoryEmbeddingConfig() (basicMemoryEmbeddingConfig, erro
 
 func basicMemoryHasVectorEntries(ctx context.Context) (bool, error) {
 	out, err := proc.RunEnv(ctx, "", basicMemoryReadOnlyEnv, "basic-memory", "tool", "search-notes",
-		"memory", "--vector", "--project", config.ProjectName, "--page-size", "1", "--json")
+		"knowledge", "--vector", "--project", config.ProjectName, "--page-size", "1", "--json")
 	if err != nil {
 		return false, err
 	}

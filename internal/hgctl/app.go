@@ -105,11 +105,11 @@ usage: hgctl <command> [flags]
                  an immediate second call is a silent no-op. To force an update
                  now, use the 'update' command instead.
   ingest     Operator-path ingest of session transcripts, unbounded. The same
-             path 'install' runs for both products on a first connect, so it is
-             rarely needed by hand: use it when a scheduled lane is behind.
+             path 'install' runs on a first connect, so it is rarely needed by
+             hand: use it when scheduled ingest is behind.
       --client all|claude|codex|copilot
                                          Limit to one source (default all).
-      --target memory|knowledge|all       Select the product ledger (default memory).
+      --target knowledge|all              Select the product ledger (default knowledge).
       --limit N                           Cap sessions per target. Candidates are ordered
                                   OLDEST first, so a small limit reports 0 when
                                   the oldest candidates have no new turns - it

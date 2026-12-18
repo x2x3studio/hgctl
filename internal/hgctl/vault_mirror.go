@@ -19,13 +19,17 @@ import (
 	"github.com/yuin/goldmark/text"
 )
 
-const vaultMirrorSchemaVersion = 3
+const vaultMirrorSchemaVersion = 4
 
 // productSubset names the paths mirrored out of the shared worktree. Everything
 // else in the vault - Basic Memory's own scratch, an .obsidian/ directory - is
 // left alone, because the vault is Basic Memory's working copy and only this
 // subset is ours to own.
-var productSubset = []string{"memory", "knowledge", "Home.md", "Hourglass.canvas"}
+var productSubset = []string{"knowledge"}
+
+// retiredProductRoots names legacy Memory-lane roots pruned from existing vaults
+// when endpoints upgrade to the Knowledge-Base-only layout.
+var retiredProductRoots = []string{"memory", "Home.md", "Hourglass.canvas"}
 
 // vaultMirror records the sha256 of each SOURCE file as of the last mirror.
 //
@@ -304,7 +308,8 @@ func scanProductSources(shared string) (map[string]string, error) {
 // deleted note stops being recalled. It walks only the product roots, so Basic
 // Memory's own files elsewhere in the vault survive.
 func pruneVault(vault string, sources map[string]string) error {
-	for _, name := range productSubset {
+	roots := append(append([]string(nil), productSubset...), retiredProductRoots...)
+	for _, name := range roots {
 		root := filepath.Join(vault, name)
 		info, err := os.Lstat(root)
 		if err != nil {

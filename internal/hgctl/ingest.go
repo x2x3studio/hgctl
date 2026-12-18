@@ -11,14 +11,7 @@ import (
 	"github.com/x2x3studio/hgctl/internal/ingest"
 )
 
-// ingester binds the intake package to this App's memory lane.
-func (a *App) ingester() *ingest.Ingester {
-	return &ingest.Ingester{Paths: a.Paths, Now: a.Now}
-}
-
-// knowledgeIngester reuses the same transcript parser with an independent
-// ledger and outbox, so either product can replay and advance a session without
-// making the other product skip it.
+// knowledgeIngester binds the intake package to the Knowledge Base lane.
 func (a *App) knowledgeIngester() *ingest.Ingester {
 	paths := a.Paths
 	paths.Outbox = a.Paths.KnowledgeOutbox
@@ -32,7 +25,6 @@ type ingestLane struct {
 
 func (a *App) allIngestLanes() []ingestLane {
 	return []ingestLane{
-		{name: "memory", ingester: a.ingester()},
 		{name: "knowledge", ingester: a.knowledgeIngester()},
 	}
 }
@@ -50,14 +42,12 @@ func (a *App) ingestLanes(target string) ([]ingestLane, bool) {
 	return nil, false
 }
 
-// runIngest parses local session transcripts into one or both product lanes. Each
-// lane owns an independent turn ledger and outbox, while both reuse the exact same
-// Claude/Codex parsers and complete-turn chunker.
+// runIngest parses local session transcripts into the Knowledge Base outbox.
 func (a *App) runIngest(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("ingest", flag.ContinueOnError)
 	fs.SetOutput(a.Err)
 	client := fs.String("client", "all", "session source to ingest: all, claude, codex, or copilot")
-	target := fs.String("target", "memory", "product target: memory, knowledge, or all")
+	target := fs.String("target", "knowledge", "product target: knowledge or all")
 	limit := fs.Int("limit", 0, "optional cap on sessions per target (0 = no cap, oldest first)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -65,7 +55,7 @@ func (a *App) runIngest(ctx context.Context, args []string) error {
 	clients, clientsOK := ingest.Clients(*client)
 	lanes, targetOK := a.ingestLanes(*target)
 	if fs.NArg() != 0 || !clientsOK || !targetOK || *limit < 0 {
-		return errors.New("usage: hgctl ingest [--client all|claude|codex|copilot] [--target memory|knowledge|all] [--limit N]")
+		return errors.New("usage: hgctl ingest [--client all|claude|codex|copilot] [--target knowledge|all] [--limit N]")
 	}
 	id, err := config.LoadIdentity(a.Paths, a.Now)
 	if err != nil {

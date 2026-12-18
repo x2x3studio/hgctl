@@ -1,18 +1,18 @@
 # hgctl
 
 `hgctl` is the static endpoint runtime for Hourglass and the only binary this
-repository builds. The private `x2x3studio/hourglass` repository runs the unified
-Memory and Knowledge Project workflow from shell scripts plus the official Claude
+repository builds. The private `x2x3studio/hourglass` repository runs the
+Knowledge Base Project workflow from shell scripts plus the official Claude
 Action; projection does not run inside this client.
 
 ## Minimal loop
 
 ```text
 Claude Code / Codex / Copilot   (sessions persist as transcripts on disk)
-  -> hgctl two-ledger ingest     (Memory + Knowledge, live + historical)
-  -> queue/<machine-id>          (memory/events/ + knowledge/events/)
-  -> one Project workflow        (independent Memory + Knowledge projections)
-  -> one atomic shared commit    (memory/** + knowledge/**)
+  -> hgctl knowledge ingest      (live + historical, incremental ledger)
+  -> queue/<machine-id>          (knowledge/events/)
+  -> Project workflow            (OKF v0.2 Knowledge Base compilation)
+  -> atomic shared commit        (knowledge/**)
   -> hgctl pull and Basic Memory reindex
   -> Basic Memory MCP recall
 ```
@@ -26,7 +26,7 @@ must not run Git automation.
 ```text
 hgctl install [--repo <git-url>]
 hgctl sync [--update]
-hgctl ingest [--client all|claude|codex|copilot] [--target memory|knowledge|all] [--limit N]
+hgctl ingest [--client all|claude|codex|copilot] [--target knowledge|all] [--limit N]
 hgctl update
 hgctl mcp
 hgctl doctor
@@ -62,10 +62,10 @@ authoritative autonomous onboarding contract is
 ```
 
 `--repo` defaults to `git@github.com:x2x3studio/hourglass.git` (override with the
-flag or `HOURGLASS_REPO`). Install is idempotent. On first connect, any empty
-Memory or Knowledge ledger is backfilled from the machine's complete local
+flag or `HOURGLASS_REPO`). Install is idempotent. On first connect, an empty
+Knowledge ledger is backfilled from the machine's complete local
 session history and published before the scheduler takes over; a repair install
-skips ledgers that are already populated.
+skips a ledger that is already populated.
 
 Install creates:
 
@@ -78,11 +78,11 @@ Install creates:
   repo/              control clone
   queue/             this machine's queue worktree
   shared/            product worktree
-  outbox/ knowledge-outbox/
-  ingested-sessions.json  knowledge-ingested-sessions.json
+  knowledge-outbox/
+  knowledge-ingested-sessions.json
   indexed-shared  vault-mirror.json  update-check.json
 
-~/hourglass-vault/   Basic Memory project (recall mirror)
+~/hourglass-vault/   Basic Memory project (recall mirror of knowledge/)
 ```
 
 It also installs one sync scheduler, the Basic Memory project `hourglass`, and
@@ -132,13 +132,11 @@ A future Basic Memory release carrying the fix needs no compatibility rewrite.
 ## Ingest and sync
 
 Per-session transcript ingest is the single parser for live and historical
-sessions - there are no per-turn capture hooks. Memory and Knowledge each own an
-independent turn ledger and outbox, so either product can backfill and advance
-without making the other skip a session. `hgctl ingest` and every scheduled
+sessions - there are no per-turn capture hooks. The Knowledge Base lane owns its
+turn ledger and outbox. `hgctl ingest` and every scheduled
 `hgctl sync` read local Claude Code, Codex, and GitHub Copilot App/CLI transcripts
 (`~/.claude/projects/**`, `~/.codex/sessions/**`,
-`~/.copilot/session-state/*/events.jsonl`) and enqueue only the NEW turns for each
-product. Copilot intake keeps the root user/assistant conversation and drops tool,
+`~/.copilot/session-state/*/events.jsonl`) and enqueue only the NEW turns. Copilot intake keeps the root user/assistant conversation and drops tool,
 reasoning, hook, system, and sub-agent events. An event is Markdown with closed
 origin frontmatter and a free-form body; intake has no semantic kinds.
 
@@ -151,19 +149,20 @@ truncated); a delta is split into chunk events each bounded at a turn boundary, 
 a session's first ingest streams the whole conversation as ordered chunks and
 later growth adds only its new turns. A session that stops growing produces no new
 event; a non-growing historical session ingests exactly once. Empty sessions are
-never enqueued. The reflect step refines a session's note from each delta, so its
-distillation accumulates as the session grows.
+never enqueued.
 
 `hgctl ingest` is the operator/bulk entry point: it emits every new-or-grown
 session's new turns, drains the whole backlog in one batch, and pushes once so it
 lands on
 origin before the command returns. `--client` selects the source (`all`,
-`claude`, `codex`, or `copilot`); `--target` selects `memory`, `knowledge`, or
-`all`; and `--limit` caps each selected target. Each scheduled `hgctl sync` folds
-in a bounded re-ingest before it drains both outboxes.
+`claude`, `codex`, or `copilot`); `--target` selects `knowledge` or
+`all`; and `--limit` caps sessions. Each scheduled `hgctl sync` folds
+in a bounded re-ingest before it drains the outbox.
 
-`hgctl sync` drains both outboxes, appends bounded queue commits, pushes only the
-machine branch, pulls `shared`, and reindexes Basic Memory when the shared
+`hgctl sync` drains the outbox, appends bounded queue commits, pushes only the
+machine branch, pulls `shared`, mirrors `knowledge/` into `~/hourglass-vault`
+(pruning retired `memory/`, `Home.md`, and `Hourglass.canvas`), and reindexes
+Basic Memory when the shared
 revision changes. A rewritten remote `shared` root is adopted with a guarded hard
 reset because the local mirror is disposable. `shared/knowledge` remains the
 canonical OKF bundle: its `/concepts/**` links are preserved there. While copying
@@ -174,11 +173,9 @@ rendering-schema change invalidates the local index receipt and forces one rebui
 A new machine's queue branch is
 self-seeded as an orphan root, never inheriting `main` or `shared`; all later
 endpoint
-commits are append-only events under `memory/events/` for Memory and
-`knowledge/events/` for Knowledge. During migration, interrupted legacy
-`events/` stages remain recoverable, but new writes are namespaced. After one
-atomic product publish, Project archives each lane's consumed input into separate
-archive trees, fast-forward-only; `hgctl
+commits are append-only events under `knowledge/events/`. After
+product publish, Project archives consumed input into `knowledge/archive/`,
+fast-forward-only; `hgctl
 sync` fast-forwards through those archive commits, and self-heals a divergence (a
 local unpushed append that raced an archive) by resetting onto the remote and
 replaying the event from the retained outbox.
