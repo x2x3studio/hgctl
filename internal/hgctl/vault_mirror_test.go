@@ -56,18 +56,17 @@ func TestMirrorLeavesUnchangedProductUntouched(t *testing.T) {
 	app := testApp(t)
 	seedProduct(t, app, map[string]string{
 		"Home.md":                          "# Home\n",
-		"memory/world/a.md":                "note a\n",
-		"memory/experiences/b.md":          "note b\n",
-		"memory/models/deep/c.md":          "note c\n",
+		"memory/world/a.md":                "retired memory note\n",
 		"knowledge/concepts/system/api.md": "knowledge concept\n",
+		"knowledge/concepts/deep/topic.md": "deep concept\n",
 		"knowledge/index.md":               "# Knowledge\n",
 	})
 	if err := app.mirrorProductToVault(); err != nil {
 		t.Fatal(err)
 	}
 	before := vaultMTimes(t, app)
-	if len(before) != 6 {
-		t.Fatalf("expected 6 mirrored files, got %d", len(before))
+	if len(before) != 3 {
+		t.Fatalf("expected 3 mirrored knowledge files, got %d: %v", len(before), before)
 	}
 
 	// A scheduled sync where shared did not move.
@@ -82,6 +81,33 @@ func TestMirrorLeavesUnchangedProductUntouched(t *testing.T) {
 	}
 }
 
+func TestMirrorPrunesRetiredMemoryRoots(t *testing.T) {
+	app := testApp(t)
+	seedProduct(t, app, map[string]string{
+		"knowledge/concepts/system/api.md": "knowledge concept\n",
+	})
+	for _, legacy := range []string{"memory/world/old.md", "Home.md", "Hourglass.canvas"} {
+		path := filepath.Join(app.Paths.Vault, filepath.FromSlash(legacy))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("legacy\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := app.mirrorProductToVault(); err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []string{"memory", "Home.md", "Hourglass.canvas"} {
+		if _, err := os.Stat(filepath.Join(app.Paths.Vault, legacy)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("retired root %s survived vault pruning: %v", legacy, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "knowledge", "concepts", "system", "api.md")); err != nil {
+		t.Fatalf("knowledge concept missing after pruning retired roots: %v", err)
+	}
+}
+
 // The trap that makes the obvious fix wrong: Basic Memory rewrites the files it
 // indexes (it re-serialises the YAML frontmatter and stamps in a permalink), so
 // comparing the vault file against its source finds a difference for nearly
@@ -89,12 +115,12 @@ func TestMirrorLeavesUnchangedProductUntouched(t *testing.T) {
 // SOURCE, so Basic Memory's own edits are invisible to the mirror.
 func TestMirrorIgnoresBasicMemorysOwnRewrites(t *testing.T) {
 	app := testApp(t)
-	seedProduct(t, app, map[string]string{"memory/world/a.md": "---\ntitle: A\n---\nbody\n"})
+	seedProduct(t, app, map[string]string{"knowledge/concepts/system/a.md": "---\ntitle: A\n---\nbody\n"})
 	if err := app.mirrorProductToVault(); err != nil {
 		t.Fatal(err)
 	}
-	indexed := filepath.Join(app.Paths.Vault, "memory", "world", "a.md")
-	stamped := "---\ntitle: A\npermalink: memory/world/a\n---\nbody\n"
+	indexed := filepath.Join(app.Paths.Vault, "knowledge", "concepts", "system", "a.md")
+	stamped := "---\ntitle: A\npermalink: knowledge/concepts/system/a\n---\nbody\n"
 	if err := os.WriteFile(indexed, []byte(stamped), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +136,7 @@ func TestMirrorIgnoresBasicMemorysOwnRewrites(t *testing.T) {
 	if string(got) != stamped {
 		t.Fatalf("mirror clobbered Basic Memory's permalink stamp, forcing it to re-stamp and re-embed:\n%s", got)
 	}
-	if after := vaultMTimes(t, app)["memory/world/a.md"]; !after.Equal(before["memory/world/a.md"]) {
+	if after := vaultMTimes(t, app)["knowledge/concepts/system/a.md"]; !after.Equal(before["knowledge/concepts/system/a.md"]) {
 		t.Fatal("mirror touched a file whose source had not changed")
 	}
 }
@@ -175,7 +201,6 @@ func TestMirrorRendersOKFLinksForTheVault(t *testing.T) {
 	}, "\n")
 	seedProduct(t, app, map[string]string{
 		"knowledge/concepts/demonware/data/source.md": knowledge,
-		"memory/world/a.md":                           "[memory](/concepts/leave-memory.md)\n",
 		"knowledge/index.json":                        `{"link":"](/concepts/leave-json.md)"}`,
 	})
 	if err := app.mirrorProductToVault(); err != nil {
@@ -225,7 +250,6 @@ func TestMirrorRendersOKFLinksForTheVault(t *testing.T) {
 		t.Fatalf("no-op mirror clobbered Basic Memory's adapted Knowledge copy:\n%s", preserved)
 	}
 	for rel, wantBody := range map[string]string{
-		"memory/world/a.md":    "[memory](/concepts/leave-memory.md)\n",
 		"knowledge/index.json": `{"link":"](/concepts/leave-json.md)"}`,
 	} {
 		body, err := os.ReadFile(filepath.Join(app.Paths.Vault, filepath.FromSlash(rel)))
@@ -329,8 +353,8 @@ func TestMirrorSchemaUpgradeStopsBeforeWritesWhenReceiptCannotBeInvalidated(t *t
 func TestMirrorPropagatesRealChanges(t *testing.T) {
 	app := testApp(t)
 	seedProduct(t, app, map[string]string{
-		"memory/world/a.md":       "note a\n",
-		"memory/models/deep/c.md": "note c\n",
+		"knowledge/concepts/a.md":      "note a\n",
+		"knowledge/concepts/deep/c.md": "note c\n",
 	})
 	if err := app.mirrorProductToVault(); err != nil {
 		t.Fatal(err)
@@ -339,10 +363,10 @@ func TestMirrorPropagatesRealChanges(t *testing.T) {
 
 	// Edit one note, delete another (with its now-empty directory), add a third.
 	seedProduct(t, app, map[string]string{
-		"memory/world/a.md":         "note a, revised\n",
-		"memory/experiences/new.md": "note new\n",
+		"knowledge/concepts/a.md":   "note a, revised\n",
+		"knowledge/concepts/new.md": "note new\n",
 	})
-	if err := os.Remove(filepath.Join(app.Paths.Shared, "memory", "models", "deep", "c.md")); err != nil {
+	if err := os.Remove(filepath.Join(app.Paths.Shared, "knowledge", "concepts", "deep", "c.md")); err != nil {
 		t.Fatal(err)
 	}
 	// Sleep past the filesystem's mtime resolution so a rewrite is detectable.
@@ -351,23 +375,23 @@ func TestMirrorPropagatesRealChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	body, err := os.ReadFile(filepath.Join(app.Paths.Vault, "memory", "world", "a.md"))
+	body, err := os.ReadFile(filepath.Join(app.Paths.Vault, "knowledge", "concepts", "a.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(body) != "note a, revised\n" {
 		t.Fatalf("edited note not propagated: %q", body)
 	}
-	if after := vaultMTimes(t, app)["memory/world/a.md"]; after.Equal(before["memory/world/a.md"]) {
+	if after := vaultMTimes(t, app)["knowledge/concepts/a.md"]; after.Equal(before["knowledge/concepts/a.md"]) {
 		t.Fatal("edited note kept its old mtime, so Basic Memory will never re-index it")
 	}
-	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "memory", "experiences", "new.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "knowledge", "concepts", "new.md")); err != nil {
 		t.Fatalf("added note not mirrored: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "memory", "models", "deep", "c.md")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "knowledge", "concepts", "deep", "c.md")); !os.IsNotExist(err) {
 		t.Fatal("deleted note survived in the vault and stays recallable")
 	}
-	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "memory", "models", "deep")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "knowledge", "concepts", "deep")); !os.IsNotExist(err) {
 		t.Fatal("emptied directory was left behind for Basic Memory to scan")
 	}
 }
@@ -376,11 +400,11 @@ func TestMirrorPropagatesRealChanges(t *testing.T) {
 // vault file gone, must cost one re-copy - not a permanently stale mirror.
 func TestMirrorSelfHeals(t *testing.T) {
 	app := testApp(t)
-	seedProduct(t, app, map[string]string{"memory/world/a.md": "note a\n"})
+	seedProduct(t, app, map[string]string{"knowledge/concepts/a.md": "note a\n"})
 	if err := app.mirrorProductToVault(); err != nil {
 		t.Fatal(err)
 	}
-	indexed := filepath.Join(app.Paths.Vault, "memory", "world", "a.md")
+	indexed := filepath.Join(app.Paths.Vault, "knowledge", "concepts", "a.md")
 
 	// A vault file vanishes while the manifest still calls it current.
 	if err := os.Remove(indexed); err != nil {
@@ -401,7 +425,7 @@ func TestMirrorSelfHeals(t *testing.T) {
 		t.Fatalf("corrupt manifest failed the sync instead of rebuilding: %v", err)
 	}
 	manifest, currentSchema := app.loadVaultMirror()
-	if !currentSchema || manifest["memory/world/a.md"] == "" {
+	if !currentSchema || manifest["knowledge/concepts/a.md"] == "" {
 		t.Fatal("manifest was not rebuilt")
 	}
 }
@@ -410,7 +434,7 @@ func TestMirrorSelfHeals(t *testing.T) {
 // mirror owns only the product roots and must not delete the rest.
 func TestMirrorLeavesNonProductFilesAlone(t *testing.T) {
 	app := testApp(t)
-	seedProduct(t, app, map[string]string{"memory/world/a.md": "note a\n"})
+	seedProduct(t, app, map[string]string{"knowledge/concepts/a.md": "note a\n"})
 	if err := os.MkdirAll(filepath.Join(app.Paths.Vault, ".obsidian"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -467,19 +491,19 @@ func gitProduct(t *testing.T, dir string) func(files map[string]string, message 
 func TestProductUnchangedAcrossACursorOnlyCommit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "shared")
 	commit := gitProduct(t, dir)
-	first := commit(map[string]string{"memory/world/a.md": "note a\n"}, "distill")
-	cursorOnly := commit(nil, "reflect: advance cursor over noop slice")
+	first := commit(map[string]string{"knowledge/concepts/a.md": "note a\n"}, "compile")
+	cursorOnly := commit(nil, "project: advance cursor over noop slice")
 
 	if !productUnchangedBetween(testContext(t), dir, first, cursorOnly) {
 		t.Fatal("a cursor-only commit was treated as a product change; every noop slice reindexes the corpus")
 	}
-	edited := commit(map[string]string{"memory/world/a.md": "note a, revised\n"}, "distill")
+	edited := commit(map[string]string{"knowledge/concepts/a.md": "note a, revised\n"}, "compile")
 	if productUnchangedBetween(testContext(t), dir, cursorOnly, edited) {
 		t.Fatal("a real product edit was skipped; recall would go permanently stale")
 	}
-	added := commit(map[string]string{"Home.md": "# Home\n"}, "home")
+	added := commit(map[string]string{"knowledge/index.md": "# Knowledge\n"}, "index")
 	if productUnchangedBetween(testContext(t), dir, edited, added) {
-		t.Fatal("a new Home.md was skipped")
+		t.Fatal("a new knowledge/index.md was skipped")
 	}
 }
 
@@ -490,7 +514,7 @@ func TestProductUnchangedAcrossACursorOnlyCommit(t *testing.T) {
 func TestProductUnchangedIsConservative(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "shared")
 	commit := gitProduct(t, dir)
-	head := commit(map[string]string{"memory/world/a.md": "note a\n"}, "distill")
+	head := commit(map[string]string{"knowledge/concepts/a.md": "note a\n"}, "compile")
 	ctx := testContext(t)
 
 	for _, tc := range []struct{ name, from, to string }{
@@ -512,11 +536,11 @@ func TestProductUnchangedIsConservative(t *testing.T) {
 func TestProductUnchangedIgnoresNonProductPaths(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "shared")
 	commit := gitProduct(t, dir)
-	first := commit(map[string]string{"memory/world/a.md": "note a\n"}, "distill")
+	first := commit(map[string]string{"knowledge/concepts/a.md": "note a\n"}, "compile")
 	other := commit(map[string]string{"README.md": "not part of the product\n"}, "docs")
 
 	if !productUnchangedBetween(testContext(t), dir, first, other) {
-		t.Fatal("a change outside memory/ and Home.md forced a reindex")
+		t.Fatal("a change outside knowledge/ forced a reindex")
 	}
 }
 
@@ -525,11 +549,13 @@ func TestProductUnchangedIgnoresNonProductPaths(t *testing.T) {
 func TestProductNoteCountSeesOnlyProductMarkdown(t *testing.T) {
 	vault := t.TempDir()
 	for rel, body := range map[string]string{
-		"Home.md":                      "# Home\n",
-		"memory/world/a.md":            "a\n",
-		"memory/experiences/deep/b.md": "b\n",
-		"memory/models/c.md":           "c\n",
-		"memory/world/notes.txt":       "not markdown\n",
+		"Home.md":                      "# Legacy Home\n",
+		"memory/world/legacy.md":       "legacy\n",
+		"knowledge/index.md":           "# Knowledge\n",
+		"knowledge/concepts/a.md":      "a\n",
+		"knowledge/concepts/deep/b.md": "b\n",
+		"knowledge/concepts/c.md":      "c\n",
+		"knowledge/concepts/notes.txt": "not markdown\n",
 		".obsidian/workspace.json":     "{}\n",
 		"scratch/d.md":                 "outside the product roots\n",
 	} {
@@ -542,7 +568,7 @@ func TestProductNoteCountSeesOnlyProductMarkdown(t *testing.T) {
 		}
 	}
 	if got := productNoteCount(vault); got != 4 {
-		t.Fatalf("counted %d, want 4 (Home.md plus three notes; .txt, .obsidian and scratch/ are not the product)", got)
+		t.Fatalf("counted %d, want 4 (knowledge/index.md plus three concepts; legacy memory, .txt, .obsidian and scratch/ are not the product)", got)
 	}
 	if got := productNoteCount(filepath.Join(vault, "does-not-exist")); got != 0 {
 		t.Fatalf("a missing vault counted %d, want 0", got)

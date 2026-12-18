@@ -134,7 +134,7 @@ func TestMCPProxyRewritesInstructionsFiltersMutationsAndBlocksWriteCalls(t *test
 			if len(listObj.Tools) != 2 {
 				t.Fatalf("expected 2 read-only tools, got %d: %+v", len(listObj.Tools), listObj.Tools)
 			}
-			if !strings.Contains(listObj.Tools[0].Description, "[Hourglass read-only recall") {
+			if !strings.Contains(listObj.Tools[0].Description, "[Hourglass read-only KB recall") {
 				t.Fatalf("search_notes description not enhanced: %q", listObj.Tools[0].Description)
 			}
 

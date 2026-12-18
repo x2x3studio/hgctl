@@ -128,10 +128,10 @@ func TestSyncSharedUnlockedRecoversFromDivergedOrigin(t *testing.T) {
 	runGitTest(t, shared, "config", "user.name", "test")
 	runGitTest(t, shared, "config", "user.email", "test@example.com")
 	runGitTest(t, shared, "remote", "add", "origin", origin)
-	if err := os.MkdirAll(filepath.Join(shared, "memory"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(shared, "knowledge", "concepts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(shared, "memory", "old.md"), []byte("old product\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(shared, "knowledge", "concepts", "old.md"), []byte("old product\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runGitTest(t, shared, "add", ".")
@@ -145,13 +145,13 @@ func TestSyncSharedUnlockedRecoversFromDivergedOrigin(t *testing.T) {
 	runGitTest(t, rewrite, "config", "user.name", "test")
 	runGitTest(t, rewrite, "config", "user.email", "test@example.com")
 	runGitTest(t, rewrite, "remote", "add", "origin", origin)
-	if err := os.MkdirAll(filepath.Join(rewrite, "memory"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(rewrite, "knowledge", "concepts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(rewrite, "memory", "new.md"), []byte("new product\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(rewrite, "knowledge", "concepts", "new.md"), []byte("new product\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(rewrite, "Home.md"), []byte("# new\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(rewrite, "knowledge", "index.md"), []byte("# new\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runGitTest(t, rewrite, "add", ".")
@@ -170,10 +170,10 @@ func TestSyncSharedUnlockedRecoversFromDivergedOrigin(t *testing.T) {
 	if head != remote {
 		t.Fatalf("shared not reset onto origin/shared: head=%s remote=%s", head, remote)
 	}
-	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "memory", "new.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "knowledge", "concepts", "new.md")); err != nil {
 		t.Fatalf("vault missing new product after reset: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "memory", "old.md")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(app.Paths.Vault, "knowledge", "concepts", "old.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("vault kept stale product after reset: %v", err)
 	}
 }
@@ -274,16 +274,16 @@ func TestSyncQueueSelfHealsDivergedRemoteViaOutboxReplay(t *testing.T) {
 	// present in the outbox (a real sync clears the outbox only after a push).
 	appendEvent := "20260722T010203Z-deadbeef.md"
 	appendBody := []byte("second event\n")
-	if err := os.MkdirAll(app.Paths.Outbox, 0o700); err != nil {
+	if err := os.MkdirAll(app.Paths.KnowledgeOutbox, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(app.Paths.Outbox, appendEvent), appendBody, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(app.Paths.KnowledgeOutbox, appendEvent), appendBody, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(app.Paths.Queue, "memory", "events"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(app.Paths.Queue, "knowledge", "events"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(app.Paths.Queue, "memory", "events", appendEvent), appendBody, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(app.Paths.Queue, "knowledge", "events", appendEvent), appendBody, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runGitTest(t, app.Paths.Queue, "add", ".")
@@ -310,13 +310,13 @@ func TestSyncQueueSelfHealsDivergedRemoteViaOutboxReplay(t *testing.T) {
 	if !contains(tree, "archive/2026-03/"+consumed) {
 		t.Fatalf("archive commit was lost by the self-heal: tree=%v", tree)
 	}
-	if !contains(tree, "memory/events/"+appendEvent) {
+	if !contains(tree, "knowledge/events/"+appendEvent) {
 		t.Fatalf("un-pushed append was lost by the self-heal: tree=%v", tree)
 	}
-	if body := runGitTest(t, app.Paths.Queue, "show", "HEAD:memory/events/"+appendEvent); body != string(appendBody) {
+	if body := runGitTest(t, app.Paths.Queue, "show", "HEAD:knowledge/events/"+appendEvent); body != string(appendBody) {
 		t.Fatalf("replayed append body = %q, want %q", body, appendBody)
 	}
-	if entries, err := os.ReadDir(app.Paths.Outbox); err != nil {
+	if entries, err := os.ReadDir(app.Paths.KnowledgeOutbox); err != nil {
 		t.Fatal(err)
 	} else if len(entries) != 0 {
 		t.Fatalf("outbox not drained after successful push: %d left", len(entries))

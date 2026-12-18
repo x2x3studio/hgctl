@@ -30,12 +30,12 @@ func writeSessionFile(t *testing.T, path, content string) {
 
 func TestCopyOutboxBatchBoundsAreOptIn(t *testing.T) {
 	app := testApp(t)
-	if err := os.MkdirAll(filepath.Join(app.Paths.Queue, "events"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(app.Paths.Queue, "knowledge", "events"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 9; i++ {
 		captured := time.Date(2026, 6, 5, 0, 0, i, 0, time.UTC)
-		if err := event.Enqueue(app.Paths.Outbox, event.Raw{CapturedAt: captured, Client: "codex", Machine: "m", Body: "event body long enough"}); err != nil {
+		if err := event.Enqueue(app.Paths.KnowledgeOutbox, event.Raw{CapturedAt: captured, Client: "codex", Machine: "m", Body: "event body long enough"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -43,7 +43,7 @@ func TestCopyOutboxBatchBoundsAreOptIn(t *testing.T) {
 	// event.MaxSyncEvents so the test keeps checking the MECHANISM when the constant
 	// moves - it used to assert batch == event.MaxSyncEvents, which silently stopped
 	// testing anything the moment the bound rose above the events seeded.
-	bounded, err := app.copyOutboxBatch(4, event.MaxSyncBytes)
+	bounded, err := app.copySteadyOutboxes(4, event.MaxSyncBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,14 +51,14 @@ func TestCopyOutboxBatchBoundsAreOptIn(t *testing.T) {
 		t.Fatalf("bounded batch = %d, want the explicit bound 4", len(bounded.EventPaths))
 	}
 	// A byte bound binds before the event bound when it is the smaller of the two.
-	byteBounded, err := app.copyOutboxBatch(9, 1)
+	byteBounded, err := app.copySteadyOutboxes(9, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(byteBounded.EventPaths) != 1 {
 		t.Fatalf("byte-bounded batch = %d, want 1 (the first event always goes)", len(byteBounded.EventPaths))
 	}
-	unbounded, err := app.copyOutboxBatch(0, 0)
+	unbounded, err := app.copySteadyOutboxes(0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestDrainOutboxToQueuePublishesEntireBacklog(t *testing.T) {
 	const events = 9 // more than event.MaxSyncEvents, so a steady-state sync could not do this in one push
 	for i := 0; i < events; i++ {
 		captured := time.Date(2026, 6, 5, 0, 0, i, 0, time.UTC)
-		if err := event.Enqueue(app.Paths.Outbox, event.Raw{CapturedAt: captured, Client: "codex", Machine: "m", Body: "backlog event body"}); err != nil {
+		if err := event.Enqueue(app.Paths.KnowledgeOutbox, event.Raw{CapturedAt: captured, Client: "codex", Machine: "m", Body: "backlog event body"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -133,11 +133,11 @@ func TestDrainOutboxToQueuePublishesEntireBacklog(t *testing.T) {
 		t.Fatalf("delivered = %d, want %d", delivered, events)
 	}
 
-	// Every event committed under the namespaced Memory lane alongside its seed.
+	// Every event committed under the Knowledge lane alongside its seed.
 	tracked := strings.Fields(runGitTest(t, app.Paths.Queue, "ls-tree", "-r", "--name-only", "HEAD"))
 	md := 0
 	for _, name := range tracked {
-		if strings.HasPrefix(name, "memory/events/") && strings.HasSuffix(name, ".md") {
+		if strings.HasPrefix(name, "knowledge/events/") && strings.HasSuffix(name, ".md") {
 			md++
 		}
 	}
@@ -159,7 +159,7 @@ func TestDrainOutboxToQueuePublishesEntireBacklog(t *testing.T) {
 	}
 
 	// Outbox drained.
-	entries, err := os.ReadDir(app.Paths.Outbox)
+	entries, err := os.ReadDir(app.Paths.KnowledgeOutbox)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,14 +190,14 @@ func TestRecoverInterruptedQueueBatchExceedsSteadyStateCaps(t *testing.T) {
 	const events = 9 // more than event.MaxSyncEvents
 	for i := 0; i < events; i++ {
 		captured := time.Date(2026, 6, 5, 0, 0, i, 0, time.UTC)
-		if err := event.Enqueue(app.Paths.Outbox, event.Raw{CapturedAt: captured, Client: "codex", Machine: "m", Body: "interrupted batch body"}); err != nil {
+		if err := event.Enqueue(app.Paths.KnowledgeOutbox, event.Raw{CapturedAt: captured, Client: "codex", Machine: "m", Body: "interrupted batch body"}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	// Copy and stage the batch into the worktree, then stop short of the commit to
 	// simulate a crash mid-bulk-ingest.
-	batch, err := app.copyOutboxBatch(bulkQueueCommitChunk, 0)
+	batch, err := app.copySteadyOutboxes(bulkQueueCommitChunk, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

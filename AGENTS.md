@@ -66,9 +66,8 @@ pin that invariant rather than its implementation.
   once). Either runs `sync --update` about once a minute (systemd timer is
   `Persistent=true`, so a missed fire catches up); neither needs a resident daemon.
 - Per-session transcript ingest is the single parser (live + historical); there
-  are no per-turn capture hooks. Memory and Knowledge own independent ledgers and
-  outboxes, so each product can backfill and advance without swallowing the
-  other's turns. Intake is INCREMENTAL: a per-product, per-session ledger
+  are no per-turn capture hooks. The Knowledge Base lane owns its turn ledger
+  and outbox. Intake is INCREMENTAL: a per-session ledger
   marker (emitted-turn cursor + transcript size + time) drives emission of only
   the NEW turns since the last ingest, throttled to at most once per
   `HG_INGEST_MIN_INTERVAL` (default 5 minutes). Turns are emitted COMPLETE (never
@@ -79,21 +78,19 @@ pin that invariant rather than its implementation.
   are never enqueued. Install, background repair, and uninstall prune any stale
   hgctl hook left in a client config; the `hook` subcommand is a clean no-op kept
   only so a stale registration disrupts nothing.
-- On the endpoint, only `sync` writes Git: it APPENDS Memory events under
-  `memory/events/` and Knowledge events under `knowledge/events/` on the same machine
-  queue, and fast-forwards its local `shared` and `queue` worktrees; it never
-  commits to `main` or `shared`, and never archives. The two Actions own their
-  disjoint archive trees; the endpoint only
+- On the endpoint, only `sync` writes Git: it APPENDS Knowledge events under
+  `knowledge/events/` on the machine queue, and fast-forwards its local `shared`
+  and `queue` worktrees; it never commits to `main` or `shared`, and never
+  archives. The Project Action owns `knowledge/archive/`; the endpoint only
   fast-forwards through those archive commits. If a local committed-but-unpushed
   append races an archive and the branches diverge, `sync` self-heals by
   resetting onto the remote and replaying the event from the outbox (retained
   until a successful push), so no event is lost.
 - A new machine's `queue/<machine-id>` is an ORPHAN root with no `main` or
   `shared` history: adopted when the remote already carries this machine's
-  branch, otherwise self-seeded locally. All later commits are append-only
-  event commits.
-- Events under `memory/events/` and `knowledge/events/` are CREATE-ONLY; legacy
-  `events/` is accepted only for interrupted-stage recovery during migration. A modified event means captured
+  branch, otherwise self-seeded locally with `knowledge/events/.gitkeep`. All
+  later commits are append-only event commits.
+- Events under `knowledge/events/` are CREATE-ONLY. A modified event means captured
   evidence was altered and the guards must keep refusing it. `machine.json` at
   the branch root is the one tracked file rewritten in place (a hostname edit,
   an OS upgrade, an hgctl release), so it is the one path where a modification

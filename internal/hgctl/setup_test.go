@@ -924,19 +924,22 @@ func TestBasicMemoryReindexReembedsOnEmbeddingConfigChange(t *testing.T) {
 	if err := os.MkdirAll(app.Paths.Shared, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(app.Paths.Vault, "memory", "world"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(app.Paths.Vault, "knowledge", "concepts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(app.Paths.Vault, "memory", "world", "sample.md"), []byte("# Sample\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(app.Paths.Vault, "knowledge", "concepts", "sample.md"), []byte("# Sample\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runGitTest(t, "", "init", "-b", "shared", app.Paths.Shared)
 	runGitTest(t, app.Paths.Shared, "config", "user.name", "test")
 	runGitTest(t, app.Paths.Shared, "config", "user.email", "test@example.com")
-	if err := os.WriteFile(filepath.Join(app.Paths.Shared, "Home.md"), []byte("# Hourglass\n"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(app.Paths.Shared, "knowledge"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runGitTest(t, app.Paths.Shared, "add", "Home.md")
+	if err := os.WriteFile(filepath.Join(app.Paths.Shared, "knowledge", "index.md"), []byte("# Hourglass\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, app.Paths.Shared, "add", "knowledge/index.md")
 	runGitTest(t, app.Paths.Shared, "commit", "-m", "shared")
 	head := strings.TrimSpace(runGitTest(t, app.Paths.Shared, "rev-parse", "HEAD"))
 

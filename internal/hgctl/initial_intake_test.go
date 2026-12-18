@@ -20,12 +20,12 @@ func TestReinstallDoesNotRebackfill(t *testing.T) {
 	if err := app.Paths.EnsureDirs(); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.ingester().SaveLedger(map[string]ingest.Mark{
+	if err := app.knowledgeIngester().SaveLedger(map[string]ingest.Mark{
 		"claude:already/seen.jsonl": {Size: 1, Turns: 1},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	marks, err := app.ingester().LoadLedger()
+	marks, err := app.knowledgeIngester().LoadLedger()
 	if err != nil {
 		t.Fatal(err)
 	}
