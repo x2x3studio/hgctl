@@ -55,6 +55,9 @@ func (a *App) repairClientHooks(ctx context.Context) {
 		if err := a.pruneClientHooks(); err != nil {
 			return err
 		}
+		if err := a.repairScheduler(ctx); err != nil {
+			return err
+		}
 		return a.repairLegacyMemoryMCP(ctx)
 	})
 	if err != nil {
