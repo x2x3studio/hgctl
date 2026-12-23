@@ -247,12 +247,36 @@ const (
 	// Session ingest parses multi-megabyte transcripts, so this has to leave room
 	// for that rather than being sized against git alone.
 	syncTimeout = 5 * time.Minute
-	// basicMemoryReindexTimeout covers `basic-memory reindex`, measured at 399s
-	// for a 291-note product and growing with it. Generous on purpose: a reindex
-	// killed halfway writes no receipt, so a budget that is merely close to the
-	// real cost fails permanently rather than occasionally.
-	basicMemoryReindexTimeout = 30 * time.Minute
+	// defaultBasicMemoryReindexTimeout covers `basic-memory reindex`. Generous on
+	// purpose: slower machines (e.g. M1) running full 768d embedding passes need
+	// well over 30m, and a reindex killed halfway writes no receipt so the next
+	// scheduler tick retries the same doomed pass in a loop. Override with
+	// HGCTL_REINDEX_TIMEOUT (a positive Go duration such as "90m" or "2h").
+	defaultBasicMemoryReindexTimeout = 120 * time.Minute
+	reindexTimeoutEnv                = "HGCTL_REINDEX_TIMEOUT"
 )
+
+func parseReindexTimeout(raw string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultBasicMemoryReindexTimeout, nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("invalid %s=%q: want a positive duration (e.g. 90m, 2h)", reindexTimeoutEnv, raw)
+	}
+	return d, nil
+}
+
+func (a *App) basicMemoryReindexTimeout() time.Duration {
+	raw := os.Getenv(reindexTimeoutEnv)
+	d, err := parseReindexTimeout(raw)
+	if err != nil {
+		_, _ = fmt.Fprintf(a.Err, "hgctl: %v; falling back to %s\n", err, defaultBasicMemoryReindexTimeout)
+		return defaultBasicMemoryReindexTimeout
+	}
+	return d
+}
 
 func (a *App) sync(ctx context.Context) error {
 	// Everything except the reindex, which carries its own budget below. 50s was
@@ -310,7 +334,7 @@ func (a *App) sync(ctx context.Context) error {
 			// the receipt records which shared SHA is indexed, so a reindex that
 			// spans several scheduler ticks is simply skipped by the next one (the
 			// file lock serialises them), and the mirror catches up when it lands.
-			indexCtx, indexCancel := context.WithTimeout(ctx, basicMemoryReindexTimeout)
+			indexCtx, indexCancel := context.WithTimeout(ctx, a.basicMemoryReindexTimeout())
 			if err := a.reindexBasicMemory(indexCtx); err != nil {
 				errs = append(errs, fmt.Errorf("Basic Memory reindex: %w", err))
 			}

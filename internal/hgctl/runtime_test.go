@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -191,10 +192,129 @@ func TestLaunchAgentUsesOneStableLabelAndPath(t *testing.T) {
 	if !strings.Contains(body, "/opt/homebrew/bin") {
 		t.Fatal("LaunchAgent cannot discover Homebrew gh")
 	}
-	for _, value := range []string{"HGCTL_HOME", "HGCTL_DATA_DIR", "HOURGLASS_VAULT"} {
+	for _, value := range []string{"HGCTL_HOME", "HGCTL_DATA_DIR", "HOURGLASS_VAULT", schedulerProcessTypeEnv} {
 		if !strings.Contains(body, value) {
 			t.Fatalf("LaunchAgent is missing %s", value)
 		}
+	}
+	if !strings.Contains(body, "<key>ProcessType</key><string>Standard</string>") {
+		t.Fatalf("LaunchAgent ProcessType did not default to Standard:\n%s", body)
+	}
+}
+
+func TestReindexTimeoutConfig(t *testing.T) {
+	if got, err := parseReindexTimeout(""); err != nil || got != 120*time.Minute {
+		t.Fatalf("default timeout=(%v,%v), want 120m", got, err)
+	}
+	if got, err := parseReindexTimeout("90m"); err != nil || got != 90*time.Minute {
+		t.Fatalf("90m timeout=(%v,%v), want 90m", got, err)
+	}
+	if got, err := parseReindexTimeout("2h30m"); err != nil || got != 150*time.Minute {
+		t.Fatalf("2h30m timeout=(%v,%v), want 150m", got, err)
+	}
+	for _, bad := range []string{"0s", "-10m", "not-a-duration"} {
+		if _, err := parseReindexTimeout(bad); err == nil {
+			t.Fatalf("expected error for invalid timeout %q", bad)
+		}
+	}
+
+	app := testApp(t)
+	t.Setenv(reindexTimeoutEnv, "90m")
+	if got := app.basicMemoryReindexTimeout(); got != 90*time.Minute {
+		t.Fatalf("env override=%v, want 90m", got)
+	}
+	t.Setenv(reindexTimeoutEnv, "bogus")
+	if got := app.basicMemoryReindexTimeout(); got != defaultBasicMemoryReindexTimeout {
+		t.Fatalf("invalid env fallback=%v, want %v", got, defaultBasicMemoryReindexTimeout)
+	}
+}
+
+func TestSchedulerProcessTypeAndDefinitions(t *testing.T) {
+	cases := map[string]string{
+		"":            "Standard",
+		"standard":    "Standard",
+		"Adaptive":    "Adaptive",
+		"INTERACTIVE": "Interactive",
+		"background":  "Background",
+	}
+	for raw, want := range cases {
+		got, err := parseSchedulerProcessType(raw)
+		if err != nil || got != want {
+			t.Fatalf("parseSchedulerProcessType(%q)=(%q,%v), want %q", raw, got, err, want)
+		}
+	}
+	if _, err := parseSchedulerProcessType("Realtime"); err == nil {
+		t.Fatal("expected error for invalid ProcessType")
+	}
+
+	plist := launchAgentWithOptions("/Users/test/.local/bin/hgctl", "/data", "/Users/test", "/vault", "Adaptive", "90m")
+	if !strings.Contains(plist, "<key>ProcessType</key><string>Adaptive</string>") {
+		t.Fatalf("custom ProcessType missing from plist:\n%s", plist)
+	}
+	if !strings.Contains(plist, "<key>HGCTL_REINDEX_TIMEOUT</key><string>90m</string>") {
+		t.Fatalf("explicit reindex timeout missing from plist:\n%s", plist)
+	}
+
+	svc := systemdServiceDefinition("/home/test/.local/bin/hgctl", "/data", "/home/test", "/vault", 90*time.Minute, "90m")
+	if !strings.Contains(svc, "\nTimeoutStartSec=5760\n") {
+		t.Fatalf("systemd TimeoutStartSec did not scale with reindex timeout:\n%s", svc)
+	}
+	if !strings.Contains(svc, "Environment=\"HGCTL_REINDEX_TIMEOUT=90m\"\n") {
+		t.Fatalf("systemd service missing HGCTL_REINDEX_TIMEOUT:\n%s", svc)
+	}
+}
+
+func TestRepairSchedulerMigratesLegacyBackgroundWithoutClobberingExplicitChoice(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin LaunchAgent migration")
+	}
+	app := testApp(t)
+	if err := os.MkdirAll(filepath.Join(app.Paths.Home, "Library", "LaunchAgents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stable := filepath.Join(app.Paths.Bin, "hgctl")
+	plistPath := filepath.Join(app.Paths.Home, "Library", "LaunchAgents", config.LaunchLabel+".plist")
+
+	// Simulate running inside the sync LaunchAgent so repair rewrites disk without calling launchctl.
+	t.Setenv("XPC_SERVICE_NAME", config.LaunchLabel)
+
+	legacy := strings.ReplaceAll(
+		strings.ReplaceAll(
+			launchAgent(stable, app.Paths.Data, app.Paths.Home, app.Paths.Vault),
+			"<key>ProcessType</key><string>Standard</string>",
+			"<key>ProcessType</key><string>Background</string>",
+		),
+		"\n\t<key>"+schedulerProcessTypeEnv+"</key><string>Standard</string>",
+		"",
+	)
+	if err := os.WriteFile(plistPath, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.repairScheduler(testContext(t)); err != nil {
+		t.Fatalf("repairScheduler on legacy plist: %v", err)
+	}
+	got, err := os.ReadFile(plistPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "<key>ProcessType</key><string>Standard</string>") {
+		t.Fatalf("legacy Background plist was not migrated to Standard:\n%s", got)
+	}
+
+	// Explicit HGCTL_SCHEDULER_PROCESS_TYPE=Background must be respected on later syncs.
+	explicit := launchAgentWithOptions(stable, app.Paths.Data, app.Paths.Home, app.Paths.Vault, "Background", "")
+	if err := os.WriteFile(plistPath, []byte(explicit), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.repairScheduler(testContext(t)); err != nil {
+		t.Fatalf("repairScheduler on explicit Background plist: %v", err)
+	}
+	got2, err := os.ReadFile(plistPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got2), "<key>ProcessType</key><string>Background</string>") {
+		t.Fatalf("explicit Background choice was overwritten:\n%s", got2)
 	}
 }
 

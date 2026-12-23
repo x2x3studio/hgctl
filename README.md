@@ -117,6 +117,14 @@ macOS, a user systemd timer on Ubuntu). It runs `hgctl sync --update` about once
 minute; hgctl itself is not a resident daemon. Basic Memory remains the only
 Python runtime dependency.
 
+The Basic Memory reindex budget defaults to `120m` (override with
+`HGCTL_REINDEX_TIMEOUT`, a positive Go duration such as `90m` or `2h`), and the
+macOS LaunchAgent defaults to `ProcessType=Standard` so embedding passes are not
+pinned to efficiency cores (override with `HGCTL_SCHEDULER_PROCESS_TYPE` set to
+`Standard`, `Adaptive`, `Interactive`, or `Background` before running `hgctl
+install`). Linux systemd `TimeoutStartSec` scales with the configured reindex
+timeout.
+
 ## SQLite vector cleanup compatibility
 
 Basic Memory 0.23.2 ships a correlated sqlite-vec orphan-cleanup DELETE that can

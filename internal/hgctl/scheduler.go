@@ -18,7 +18,30 @@ import (
 	"github.com/x2x3studio/hgctl/internal/config"
 )
 
-const schedulerOwnership = "x2x3studio.hgctl.scheduler/v1"
+const (
+	schedulerOwnership          = "x2x3studio.hgctl.scheduler/v1"
+	schedulerProcessTypeEnv     = "HGCTL_SCHEDULER_PROCESS_TYPE"
+	defaultSchedulerProcessType = "Standard"
+)
+
+func parseSchedulerProcessType(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return defaultSchedulerProcessType, nil
+	}
+	switch strings.ToLower(trimmed) {
+	case "standard":
+		return "Standard", nil
+	case "adaptive":
+		return "Adaptive", nil
+	case "interactive":
+		return "Interactive", nil
+	case "background":
+		return "Background", nil
+	default:
+		return "", fmt.Errorf("invalid %s=%q: want Standard, Adaptive, Interactive, or Background", schedulerProcessTypeEnv, raw)
+	}
+}
 
 func (a *App) installScheduler(ctx context.Context) error {
 	if err := a.writeSchedulerDefinition(); err != nil {
@@ -27,13 +50,32 @@ func (a *App) installScheduler(ctx context.Context) error {
 	return a.activateScheduler(ctx)
 }
 
+func systemdServiceDefinition(stable, data, home, vault string, reindexTimeout time.Duration, explicitReindexTimeout string) string {
+	pathValue := filepath.Dir(stable) + ":" + filepath.Join(home, ".local", "bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+	timeoutStartSec := int((syncTimeout + reindexTimeout + time.Minute).Seconds())
+	extraEnv := ""
+	if explicitReindexTimeout != "" {
+		extraEnv = fmt.Sprintf("Environment=\"%s=%s\"\n", reindexTimeoutEnv, systemdQuote(explicitReindexTimeout))
+	}
+	return fmt.Sprintf("# X-HGCTL-Ownership=%s\n[Unit]\nDescription=Hourglass sync\n\n[Service]\nType=oneshot\nTimeoutStartSec=%d\nEnvironment=\"PATH=%s\"\nEnvironment=\"HGCTL_HOME=%s\"\nEnvironment=\"HGCTL_DATA_DIR=%s\"\nEnvironment=\"HOURGLASS_VAULT=%s\"\n%sExecStart=%s sync --update\n", schedulerOwnership, timeoutStartSec, systemdQuote(pathValue), systemdQuote(home), systemdQuote(data), systemdQuote(vault), extraEnv, systemdEscape(stable))
+}
+
 func (a *App) writeSchedulerDefinition() error {
 	stable := filepath.Join(a.Paths.Bin, "hgctl")
+	rawReindexTimeout := strings.TrimSpace(os.Getenv(reindexTimeoutEnv))
+	reindexTimeout, err := parseReindexTimeout(rawReindexTimeout)
+	if err != nil {
+		return err
+	}
 	switch runtime.GOOS {
 	case "darwin":
+		processType, err := parseSchedulerProcessType(os.Getenv(schedulerProcessTypeEnv))
+		if err != nil {
+			return err
+		}
 		dir := filepath.Join(a.Paths.Home, "Library", "LaunchAgents")
 		path := filepath.Join(dir, config.LaunchLabel+".plist")
-		plist := launchAgent(stable, a.Paths.Data, a.Paths.Home, a.Paths.Vault)
+		plist := launchAgentWithOptions(stable, a.Paths.Data, a.Paths.Home, a.Paths.Vault, processType, rawReindexTimeout)
 		if err := verifySchedulerFile(path, stable); err != nil {
 			return err
 		}
@@ -48,8 +90,7 @@ func (a *App) writeSchedulerDefinition() error {
 		dir := filepath.Join(a.Paths.Home, ".config", "systemd", "user")
 		service := filepath.Join(dir, config.LaunchLabel+".service")
 		timer := filepath.Join(dir, config.LaunchLabel+".timer")
-		pathValue := a.Paths.Bin + ":" + filepath.Join(a.Paths.Home, ".local", "bin") + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-		serviceBody := fmt.Sprintf("# X-HGCTL-Ownership=%s\n[Unit]\nDescription=Hourglass sync\n\n[Service]\nType=oneshot\nTimeoutStartSec=180\nEnvironment=\"PATH=%s\"\nEnvironment=\"HGCTL_HOME=%s\"\nEnvironment=\"HGCTL_DATA_DIR=%s\"\nEnvironment=\"HOURGLASS_VAULT=%s\"\nExecStart=%s sync --update\n", schedulerOwnership, systemdQuote(pathValue), systemdQuote(a.Paths.Home), systemdQuote(a.Paths.Data), systemdQuote(a.Paths.Vault), systemdEscape(stable))
+		serviceBody := systemdServiceDefinition(stable, a.Paths.Data, a.Paths.Home, a.Paths.Vault, reindexTimeout, rawReindexTimeout)
 		timerBody := "# X-HGCTL-Ownership=" + schedulerOwnership + "\n[Unit]\nDescription=Run Hourglass sync every minute\n\n[Timer]\nOnBootSec=30s\nOnUnitActiveSec=60s\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
 		for _, path := range []string{service, timer} {
 			if err := verifySchedulerFile(path, stable); err != nil {
@@ -60,6 +101,64 @@ func (a *App) writeSchedulerDefinition() error {
 			return err
 		}
 		return fsx.WriteAtomic(timer, []byte(timerBody), 0o644)
+	default:
+		return nil
+	}
+}
+
+// repairScheduler migrates managed scheduler definitions written by older hgctl
+// releases (macOS LaunchAgents hardcoded to ProcessType=Background without an
+// explicit HGCTL_SCHEDULER_PROCESS_TYPE entry, and Linux systemd services with
+// TimeoutStartSec=180). On macOS it skips launchctl bootout when invoked from
+// inside the sync LaunchAgent itself so the job never kills itself mid-reload.
+func (a *App) repairScheduler(ctx context.Context) error {
+	stable := filepath.Join(a.Paths.Bin, "hgctl")
+	switch runtime.GOOS {
+	case "darwin":
+		path := filepath.Join(a.Paths.Home, "Library", "LaunchAgents", config.LaunchLabel+".plist")
+		content, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := verifySchedulerFile(path, stable); err != nil {
+			return nil
+		}
+		text := string(content)
+		legacyBackground := strings.Contains(text, "<key>ProcessType</key><string>Background</string>") &&
+			!strings.Contains(text, "<key>"+schedulerProcessTypeEnv+"</key>")
+		if !legacyBackground {
+			return nil
+		}
+		if err := a.writeSchedulerDefinition(); err != nil {
+			return err
+		}
+		if os.Getenv("XPC_SERVICE_NAME") == config.LaunchLabel {
+			return nil
+		}
+		return a.activateScheduler(ctx)
+	case "linux":
+		service := filepath.Join(a.Paths.Home, ".config", "systemd", "user", config.LaunchLabel+".service")
+		content, err := os.ReadFile(service)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := verifySchedulerFile(service, stable); err != nil {
+			return nil
+		}
+		if !strings.Contains(string(content), "\nTimeoutStartSec=180\n") {
+			return nil
+		}
+		if err := a.writeSchedulerDefinition(); err != nil {
+			return err
+		}
+		_, err = proc.Run(ctx, "", "systemctl", "--user", "daemon-reload")
+		return err
 	default:
 		return nil
 	}
@@ -121,7 +220,15 @@ func userLingerEnabled(ctx context.Context, uid string) (bool, error) {
 }
 
 func launchAgent(binary, data, home, vault string) string {
+	return launchAgentWithOptions(binary, data, home, vault, defaultSchedulerProcessType, "")
+}
+
+func launchAgentWithOptions(binary, data, home, vault, processType, explicitReindexTimeout string) string {
 	escape := html.EscapeString
+	extraEnv := ""
+	if explicitReindexTimeout != "" {
+		extraEnv = "\n\t<key>" + reindexTimeoutEnv + "</key><string>" + escape(explicitReindexTimeout) + "</string>"
+	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -135,7 +242,7 @@ func launchAgent(binary, data, home, vault string) string {
   </array>
   <key>RunAtLoad</key><true/>
   <key>StartInterval</key><integer>60</integer>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>` + escape(processType) + `</string>
   <key>EnvironmentVariables</key>
   <dict>
 	<key>PATH</key><string>` + escape(filepath.Dir(binary)) + `:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
@@ -143,6 +250,7 @@ func launchAgent(binary, data, home, vault string) string {
 	<key>HGCTL_DATA_DIR</key><string>` + escape(data) + `</string>
 	<key>HOURGLASS_VAULT</key><string>` + escape(vault) + `</string>
 	<key>HGCTL_SCHEDULER_OWNERSHIP</key><string>` + schedulerOwnership + `</string>
+	<key>` + schedulerProcessTypeEnv + `</key><string>` + escape(processType) + `</string>` + extraEnv + `
   </dict>
 	<key>StandardOutPath</key><string>/dev/null</string>
 	<key>StandardErrorPath</key><string>/dev/null</string>
